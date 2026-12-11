@@ -21,8 +21,14 @@ sleep 1
 # Konfiguration entfernen / Remove config
 [ -d "$SUPPORT_DIR" ] && rm -rf "$SUPPORT_DIR"
 
-# App-Ordner entfernen / Remove app folder
-[ -d "$APP_DIR" ] && rm -rf "$APP_DIR"
+# App entfernen – im Ordner aus der DMG oder direkt in Programme / Remove app (DMG folder or directly in Applications)
+for P in "$APP_DIR" "/Applications/PaperlessUploader.app" \
+         "$HOME/Applications/PaperlessUploader" "$HOME/Applications/PaperlessUploader.app"; do
+    [ -e "$P" ] && rm -rf "$P"
+done
+
+# Heruntergeladene Updates entfernen / Remove downloaded updates
+rm -rf "${TMPDIR:-/tmp}/PaperlessUploader-Update"
 
 # Abschlussmeldung / Completion message
 osascript -e '

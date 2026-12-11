@@ -6,6 +6,7 @@ import shlex
 import shutil
 import requests
 import subprocess
+import tempfile
 import threading
 
 import updater
@@ -726,10 +727,24 @@ def do_uninstall(t):
     if os.path.exists(CONFIG_DIR):
         shutil.rmtree(CONFIG_DIR, ignore_errors=True)
 
-    # App-Ordner löschen (/Applications/PaperlessUploader/)
-    app_folder = "/Applications/PaperlessUploader"
-    if os.path.exists(app_folder):
-        shutil.rmtree(app_folder, ignore_errors=True)
+    # Heruntergeladene Updates löschen
+    shutil.rmtree(os.path.join(tempfile.gettempdir(), "PaperlessUploader-Update"), ignore_errors=True)
+
+    # App löschen – dort, wo sie wirklich liegt, plus die üblichen Orte:
+    #   /Applications/PaperlessUploader/PaperlessUploader.app  (aus der DMG, mit Uninstaller daneben)
+    #   /Applications/PaperlessUploader.app                    (direkt nach Programme gezogen)
+    targets = []
+    bundle = current_bundle()
+    if bundle:
+        parent = os.path.dirname(bundle)
+        # Liegt die App im eigenen Ordner „PaperlessUploader“, den ganzen Ordner entfernen
+        targets.append(parent if os.path.basename(parent) == "PaperlessUploader" else bundle)
+    targets += ["/Applications/PaperlessUploader", "/Applications/PaperlessUploader.app",
+                os.path.expanduser("~/Applications/PaperlessUploader"),
+                os.path.expanduser("~/Applications/PaperlessUploader.app")]
+    for path in dict.fromkeys(targets):
+        if os.path.exists(path):
+            shutil.rmtree(path, ignore_errors=True)
 
     show_dialog(t["uninstall_done"], t["title"], ["OK"])
     sys.exit(0)

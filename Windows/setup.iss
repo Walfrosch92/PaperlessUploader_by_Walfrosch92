@@ -96,6 +96,7 @@ Filename: "{app}\{#AppExe}"; Flags: nowait; Check: RestartRequested
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\PaperlessUploader"
+Type: filesandordirs; Name: "{%TEMP}\PaperlessUploader-Update"
 
 [Code]
 const
