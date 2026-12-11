@@ -1,0 +1,4 @@
+*.bat text eol=crlf
+*.iss text eol=crlf
+*.sh text eol=lf
+*.command text eol=lf

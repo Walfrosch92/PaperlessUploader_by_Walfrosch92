@@ -1,0 +1,130 @@
+# =====================================================================
+# Paperless Uploader · Windows-Setup und macOS-DMG bauen und als Release veröffentlichen
+# ---------------------------------------------------------------------
+# Veröffentlichen: GitHub → Reiter „Actions“ → „Bauen und veröffentlichen“ → „Run workflow“
+#   1. Vorher die Versionsnummer in der Datei VERSION erhöhen (z. B. 1.2.0 → 1.3.0) und pushen.
+#   2. Bei „Was ist neu?“ einen kurzen Satz eintragen – er steht im Release und wird in der App
+#      beim Update angezeigt.
+# „Was ist neu“: dein Satz + automatisch alle Issues, die seit dem letzten Release geschlossen wurden.
+#   Tipp: Im Commit „behebt #3“ schreiben – dann schließt GitHub das Issue selbst.
+# Ergebnis: Release „v<VERSION>“ mit PaperlessUploader-Setup.exe und PaperlessUploader.dmg.
+#   Die installierten Apps finden es über „Nach Updates suchen“ (bzw. automatisch beim Öffnen).
+# Bei Pull Requests und Pushes auf andere Zweige wird nur gebaut (zum Testen, Dateien unter „Artifacts“).
+# Kein Secret nötig: Das Repo ist öffentlich, die Apps fragen GitHub ohne Schlüssel ab.
+# =====================================================================
+name: Bauen und veröffentlichen
+
+on:
+  workflow_dispatch:
+    inputs:
+      neu:
+        description: 'Was ist neu? (erscheint im Release und beim Update in der App)'
+        required: false
+        default: ''
+      testversion:
+        description: 'Nur bauen, NICHT veröffentlichen (Dateien liegen dann unter „Artifacts“)'
+        type: boolean
+        default: false
+  pull_request:
+  push:
+    branches-ignore: [main]
+    paths: ['MacOS/**', 'Windows/**', 'common/**', 'VERSION', '.github/workflows/bauen.yml']
+
+permissions:
+  contents: write
+  issues: read
+
+concurrency:
+  group: bauen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version lesen und prüfen
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="$(tr -d ' \r\n' < VERSION)"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Version $V"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.testversion }}" != "true" ]; then
+            if gh release view "v$V" >/dev/null 2>&1; then
+              echo "::error::Release v$V gibt es schon. Bitte die Datei VERSION erhöhen."
+              exit 1
+            fi
+          fi
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Setup bauen (PyInstaller + Inno Setup)
+        shell: cmd
+        run: Windows\build.bat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Windows/output/PaperlessUploader-Setup.exe
+          retention-days: 7
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: App und DMG bauen
+        run: |
+          chmod +x MacOS/build.sh
+          PYTHON=python MacOS/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: MacOS/dist/PaperlessUploader.dmg
+          retention-days: 7
+
+  release:
+    needs: [version, windows, macos]
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.testversion }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEU: ${{ inputs.neu }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          {
+            if [ -n "$NEU" ]; then printf '%s\n\n' "$NEU"; fi
+            SEIT="$(gh release list --limit 1 --json publishedAt --jq '.[0].publishedAt' 2>/dev/null || true)"
+            [ -n "$SEIT" ] || SEIT="2000-01-01T00:00:00Z"
+            ISSUES="$(gh issue list --state closed --limit 50 --search "closed:>$SEIT" --json number,title \
+                      --jq 'sort_by(.number) | .[] | "- #\(.number): \(.title)"')"
+            if [ -n "$ISSUES" ]; then printf '**Behobene Issues / Fixed issues:**\n%s\n' "$ISSUES"; fi
+          } > notizen.md
+          [ -s notizen.md ] || echo "Verbesserungen und Fehlerbehebungen / Improvements and bug fixes" > notizen.md
+          cat notizen.md
+          gh release create "v$VERSION" \
+            out/windows/PaperlessUploader-Setup.exe \
+            out/macos/PaperlessUploader.dmg \
+            --target "$GITHUB_SHA" \
+            --title "PaperlessUploader $VERSION" \
+            --notes-file notizen.md
