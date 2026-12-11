@@ -6,6 +6,7 @@ import shlex
 import shutil
 import requests
 import subprocess
+import threading
 
 import updater
 
@@ -115,6 +116,24 @@ LANG = {
             "Bitte ziehe den Ordner »PaperlessUploader« erneut auf »Programme«."
         ),
         "reconfigure": "Einstellungen ändern",
+        # Hauptfenster
+        "server_caption": "SERVER",
+        "conn_checking": "● wird geprüft …",
+        "conn_ok": "● verbunden",
+        "conn_auth": "● Schlüssel ungültig",
+        "conn_fail": "● nicht erreichbar",
+        "upload_title": "⊕  Dokumente hochladen",
+        "upload_sub": "oder Dateien hierher ziehen",
+        "dock_tip": "Tipp: Dateien kannst du auch direkt aufs Dock-Symbol ziehen.",
+        "uninstall_link": "App deinstallieren …",
+        "choose_prompt": "Hochladen",
+        "choose_message": "Dateien für Paperless auswählen",
+        "uploading": "Wird hochgeladen: {name}",
+        "uploading_n": "Wird hochgeladen ({i} von {n}): {name}",
+        "uploaded_one": "✓ {name} wurde an Paperless übergeben.",
+        "uploaded_n": "✓ {n} Dateien wurden an Paperless übergeben.",
+        "upload_some_failed": "✗ {failed} von {n} Dateien nicht hochgeladen.",
+        "update_banner": "Neue Version {new} verfügbar",
         "uninstall_btn": "App deinstallieren",
         # Einstellungen ansehen/ändern
         "settings_title": "Einstellungen",
@@ -258,6 +277,24 @@ LANG = {
             "Please drag the »PaperlessUploader« folder onto »Applications« again."
         ),
         "reconfigure": "Change Settings",
+        # Main window
+        "server_caption": "SERVER",
+        "conn_checking": "● checking …",
+        "conn_ok": "● connected",
+        "conn_auth": "● key invalid",
+        "conn_fail": "● not reachable",
+        "upload_title": "⊕  Upload documents",
+        "upload_sub": "or drop files here",
+        "dock_tip": "Tip: you can also drop files onto the Dock icon.",
+        "uninstall_link": "Uninstall App …",
+        "choose_prompt": "Upload",
+        "choose_message": "Choose files for Paperless",
+        "uploading": "Uploading: {name}",
+        "uploading_n": "Uploading ({i} of {n}): {name}",
+        "uploaded_one": "✓ {name} was sent to Paperless.",
+        "uploaded_n": "✓ {n} files were sent to Paperless.",
+        "upload_some_failed": "✗ {failed} of {n} files were not uploaded.",
+        "update_banner": "New version {new} available",
         "uninstall_btn": "Uninstall App",
         # View/change settings
         "settings_title": "Settings",
@@ -321,7 +358,24 @@ def _esc(text):
 
 
 def show_dialog(text, title, buttons, default=0):
-    """Dialog mit 1–3 Buttons. Gibt den Text des geklickten Buttons zurück, None bei Abbruch."""
+    """Dialog mit Buttons (nativ über AppKit). Gibt den Text des geklickten Buttons zurück, None bei Abbruch."""
+    try:
+        from AppKit import NSAlert, NSApplication
+    except ImportError:
+        return _show_dialog_osascript(text, title, buttons, default)
+    NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+    alert = NSAlert.alloc().init()
+    alert.setMessageText_(title)
+    alert.setInformativeText_(text)
+    order = [buttons[default]] + [b for i, b in enumerate(buttons) if i != default]
+    for b in order:
+        alert.addButtonWithTitle_(b)
+    idx = alert.runModal() - 1000
+    return order[idx] if 0 <= idx < len(order) else None
+
+
+def _show_dialog_osascript(text, title, buttons, default=0):
+    """Dialog mit 1–3 Buttons über AppleScript (nur falls AppKit fehlt)."""
     btns = ", ".join(f'"{_esc(b)}"' for b in buttons)
     default_btn = _esc(buttons[default])
     script = (
@@ -715,39 +769,39 @@ def stop_dock_bounce(token):
 
 # ── Upload ───────────────────────────────────────────────────────────────────
 
-def upload_file(file_path):
-    config = load_config()
-    lang_code = config.get("language", "en")
-    t = LANG.get(lang_code, LANG["en"])
-
+def upload_one(file_path, config, t):
+    """Lädt eine Datei hoch. Gibt (True, '') oder (False, Fehlertext) zurück."""
     api_key = config.get("api_key", "")
     if not api_key.startswith("Token "):
         api_key = "Token " + api_key
-
     url = config["server"].rstrip("/") + "/api/documents/post_document/"
-    headers = {"Authorization": api_key}
-
-    spinner = start_dock_bounce()
     try:
         with open(file_path, "rb") as f:
-            response = requests.post(url, headers=headers, files={"document": f})
-
-        if response.status_code in (200, 201):
-            try:
-                doc_id = response.json().get("id", "")
-                msg = t["success"].format(id=doc_id) if doc_id else t["success_noid"]
-            except Exception:
-                msg = t["success_noid"]
-            show_dialog(msg, t["title"], ["OK"])
-        else:
-            show_dialog(
-                t["error_http"].format(code=response.status_code, text=response.text[:300]),
-                t["title"], ["OK"]
-            )
+            response = requests.post(url, headers={"Authorization": api_key},
+                                     files={"document": (os.path.basename(file_path), f)},
+                                     timeout=(10, 600))
     except Exception as e:
-        show_dialog(t["error_connect"].format(error=str(e)), t["title"], ["OK"])
+        return False, t["error_connect"].format(error=str(e))
+    if response.status_code in (200, 201, 202):
+        return True, ""
+    return False, t["error_http"].format(code=response.status_code, text=response.text[:300])
+
+
+def upload_files(paths):
+    """Dateien aufs Dock-Symbol gezogen, während die App nicht lief: hochladen und Ergebnis melden."""
+    config = load_config()
+    t = LANG.get(config.get("language", "en"), LANG["en"])
+    spinner = start_dock_bounce()
+    try:
+        results = [(os.path.basename(p),) + upload_one(p, config, t) for p in paths]
     finally:
         stop_dock_bounce(spinner)
+    errors = [(name, err) for name, ok, err in results if not ok]
+    if not errors:
+        show_dialog(t["success_noid"] if len(results) == 1 else t["uploaded_n"].format(n=len(results)),
+                    t["title"], ["OK"])
+    else:
+        show_dialog("\n\n".join(f"{name}:\n{err}" for name, err in errors), t["title"], ["OK"])
 
 
 # ── Updates ──────────────────────────────────────────────────────────────────
@@ -838,36 +892,500 @@ rm -f "$0"
     sys.exit(0)
 
 
+# ── Hauptfenster (AppKit) ────────────────────────────────────────────────────
+#
+# Das Fenster läuft modal (runModalForWindow). Jeder Button beendet den modalen Lauf mit einem
+# Aktions-Code; die Hauptschleife führt die Aktion aus (Dialoge, Upload, Einstellungen …) und
+# zeigt danach wieder das Fenster. Nur „Schließen“ beendet die App.
+
+ACT_CLOSE, ACT_SETTINGS, ACT_UPDATES, ACT_UNINSTALL, ACT_DROP, ACT_CHOOSE, ACT_UPDATE_NOW = range(1, 8)
+_PENDING_FILES = []
+_DROPZONE = {"hover": False, "title": "", "sub": ""}
+_CALLBACKS = {}
+_CLASSES = {}
+_RUN_MODES = ["kCFRunLoopDefaultMode", "NSModalPanelRunLoopMode", "NSEventTrackingRunLoopMode"]
+
+
+def _classes():
+    """Objective-C-Klassen einmalig definieren (PyObjC erlaubt jede Klasse nur einmal pro Prozess)."""
+    if _CLASSES:
+        return _CLASSES
+    import objc
+    from AppKit import (NSApplication, NSAttributedString, NSBezierPath, NSColor, NSCursor,
+                        NSDragOperationCopy, NSDragOperationNone, NSFont, NSFontAttributeName,
+                        NSForegroundColorAttributeName, NSInsetRect, NSObject, NSPasteboardTypeFileURL,
+                        NSURL, NSView)
+
+    def stop(code):
+        NSApplication.sharedApplication().stopModalWithCode_(code)
+
+    class PUFlippedView(NSView):
+        def isFlipped(self):
+            return True
+
+    class PUDropZone(NSView):
+        def initWithFrame_(self, frame):
+            self = objc.super(PUDropZone, self).initWithFrame_(frame)
+            if self is None:
+                return None
+            self.registerForDraggedTypes_([NSPasteboardTypeFileURL])
+            return self
+
+        def isFlipped(self):
+            return True
+
+        def acceptsFirstMouse_(self, event):
+            return True
+
+        def drawRect_(self, rect):
+            hover = _DROPZONE["hover"]
+            accent = NSColor.controlAccentColor()
+            box = NSInsetRect(self.bounds(), 1.5, 1.5)
+            path = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(box, 12, 12)
+            (accent.colorWithAlphaComponent_(0.14) if hover
+             else NSColor.labelColor().colorWithAlphaComponent_(0.045)).setFill()
+            path.fill()
+            (accent if hover else NSColor.tertiaryLabelColor()).setStroke()
+            path.setLineWidth_(1.5)
+            path.setLineDash_count_phase_([6.0, 4.0], 2, 0.0)
+            path.stroke()
+
+            w, h = self.bounds().size.width, self.bounds().size.height
+            title = NSAttributedString.alloc().initWithString_attributes_(_DROPZONE["title"], {
+                NSFontAttributeName: NSFont.systemFontOfSize_weight_(18, 0.3),
+                NSForegroundColorAttributeName: accent if hover else NSColor.labelColor(),
+            })
+            sub_font = NSFont.systemFontOfSize_(13)
+            try:
+                from AppKit import NSFontManager, NSItalicFontMask
+                sub_font = NSFontManager.sharedFontManager().convertFont_toHaveTrait_(sub_font, NSItalicFontMask)
+            except Exception:
+                pass
+            sub = NSAttributedString.alloc().initWithString_attributes_(_DROPZONE["sub"], {
+                NSFontAttributeName: sub_font,
+                NSForegroundColorAttributeName: NSColor.secondaryLabelColor(),
+            })
+            ts, ss = title.size(), sub.size()
+            top = (h - ts.height - ss.height - 6) / 2
+            title.drawAtPoint_(((w - ts.width) / 2, top))
+            sub.drawAtPoint_(((w - ss.width) / 2, top + ts.height + 6))
+
+        def resetCursorRects(self):
+            self.addCursorRect_cursor_(self.bounds(), NSCursor.pointingHandCursor())
+
+        def mouseDown_(self, event):
+            pass
+
+        def mouseUp_(self, event):
+            stop(ACT_CHOOSE)
+
+        @objc.python_method
+        def _paths(self, sender):
+            urls = sender.draggingPasteboard().readObjectsForClasses_options_(
+                [NSURL], {"NSPasteboardURLReadingFileURLsOnlyKey": True}) or []
+            return [str(u.path()) for u in urls if os.path.isfile(str(u.path()))]
+
+        @objc.python_method
+        def _hover(self, on):
+            _DROPZONE["hover"] = on
+            self.setNeedsDisplay_(True)
+
+        def draggingEntered_(self, sender):
+            if self._paths(sender):
+                self._hover(True)
+                return NSDragOperationCopy
+            return NSDragOperationNone
+
+        def draggingExited_(self, sender):
+            self._hover(False)
+
+        def prepareForDragOperation_(self, sender):
+            return True
+
+        def performDragOperation_(self, sender):
+            paths = self._paths(sender)
+            self._hover(False)
+            if not paths:
+                return False
+            _PENDING_FILES[:] = paths
+            stop(ACT_DROP)
+            return True
+
+    class PUController(NSObject):
+        def act_(self, sender):
+            stop(sender.tag())
+
+        def windowShouldClose_(self, sender):
+            stop(ACT_CLOSE)
+            return False
+
+        # Dateien aufs Dock-Symbol gezogen, während das Fenster offen ist
+        def application_openFiles_(self, app, filenames):
+            _PENDING_FILES[:] = [str(f) for f in filenames if os.path.isfile(str(f))]
+            app.replyToOpenOrPrint_(0)
+            if _PENDING_FILES:
+                stop(ACT_DROP)
+
+        def runCallback_(self, key):
+            fn = _CALLBACKS.pop(int(key), None)
+            if fn:
+                fn()
+
+    _CLASSES.update(flipped=PUFlippedView, dropzone=PUDropZone, controller=PUController.alloc().init())
+    return _CLASSES
+
+
+def _on_main(fn):
+    """fn im Haupt-Thread ausführen (auch während das Fenster modal läuft)."""
+    key = max(_CALLBACKS, default=0) + 1
+    _CALLBACKS[key] = fn
+    _CLASSES["controller"].performSelectorOnMainThread_withObject_waitUntilDone_modes_(
+        "runCallback:", key, False, _RUN_MODES)
+
+
+def _in_background(fn):
+    """fn in einem Thread ausführen, das Fenster bleibt dabei lebendig. Gibt das Ergebnis zurück."""
+    from Foundation import NSDate, NSRunLoop
+    result = {}
+    th = threading.Thread(target=lambda: result.update(r=fn()), daemon=True)
+    th.start()
+    loop = NSRunLoop.currentRunLoop()
+    while th.is_alive():
+        loop.runMode_beforeDate_("kCFRunLoopDefaultMode", NSDate.dateWithTimeIntervalSinceNow_(0.05))
+    return result.get("r")
+
+
+def build_main_window(config, t, state):
+    """Hauptfenster aufbauen. Gibt ein dict mit Fenster und Bedienelementen zurück."""
+    from AppKit import (NSApplication, NSAttributedString, NSBox, NSButton, NSColor, NSFont,
+                        NSForegroundColorAttributeName, NSFontAttributeName, NSImageView, NSMakeRect,
+                        NSProgressIndicator, NSTextField, NSWindow)
+    C = _classes()
+    ctrl = C["controller"]
+    W, M = 460, 24
+
+    style = 1 | 2 | 4 | (1 << 15)  # titled | closable | miniaturizable | fullSizeContentView
+    win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(NSMakeRect(0, 0, W, 560), style, 2, False)
+    win.setTitle_(t["title"])
+    win.setTitlebarAppearsTransparent_(True)
+    win.setTitleVisibility_(1)
+    win.setMovableByWindowBackground_(True)
+    win.setReleasedWhenClosed_(False)
+    win.setDelegate_(ctrl)
+    root = C["flipped"].alloc().initWithFrame_(NSMakeRect(0, 0, W, 560))
+    win.setContentView_(root)
+
+    def label(text, size=13, weight=0.0, color=None):
+        f = NSTextField.labelWithString_(text)
+        f.setFont_(NSFont.systemFontOfSize_weight_(size, weight))
+        if color is not None:
+            f.setTextColor_(color)
+        root.addSubview_(f)
+        return f
+
+    def button(title, tag, large=True):
+        b = NSButton.buttonWithTitle_target_action_(title, ctrl, "act:")
+        b.setTag_(tag)
+        if large:
+            try:
+                b.setControlSize_(3)  # NSControlSizeLarge (macOS 11+)
+            except Exception:
+                pass
+        root.addSubview_(b)
+        return b
+
+    def card(fill):
+        box = NSBox.alloc().initWithFrame_(NSMakeRect(0, 0, 10, 10))
+        box.setBoxType_(4)        # NSBoxCustom
+        box.setTitlePosition_(0)  # kein Titel
+        box.setBorderWidth_(0)
+        box.setCornerRadius_(10)
+        box.setFillColor_(fill)
+        root.addSubview_(box)
+        return box
+
+    ui = {"win": win}
+
+    # Kopf: Icon, Name, Version
+    icon = NSImageView.alloc().initWithFrame_(NSMakeRect(M, 38, 64, 64))
+    icon.setImage_(NSApplication.sharedApplication().applicationIconImage())
+    icon.setImageScaling_(3)  # proportional skalieren
+    icon.setWantsLayer_(True)
+    icon.layer().setCornerRadius_(14)
+    icon.layer().setMasksToBounds_(True)
+    root.addSubview_(icon)
+    title = label("Paperless Uploader", 20, 0.4)
+    title.setFrame_(NSMakeRect(M + 80, 46, W - 2 * M - 80, 26))
+    sub = label(f"by Walfrosch92  ·  Version {VERSION or '–'}", 12, 0.0, NSColor.secondaryLabelColor())
+    sub.setFrame_(NSMakeRect(M + 80, 74, W - 2 * M - 80, 18))
+
+    # Server-Karte mit Verbindungsstatus
+    ui["server_card"] = card(NSColor.labelColor().colorWithAlphaComponent_(0.05))
+    ui["server_caption"] = label(t["server_caption"], 10, 0.5, NSColor.secondaryLabelColor())
+    ui["server_value"] = label(config.get("server", "?"), 13)
+    ui["server_value"].setLineBreakMode_(5)  # Mitte kürzen, falls zu lang
+    ui["conn"] = label(t["conn_checking"], 12, 0.0, NSColor.secondaryLabelColor())
+    ui["conn"].setAlignment_(2)  # rechts
+
+    # Update-Hinweis (nur sichtbar, wenn es eine neue Version gibt)
+    ui["banner"] = card(NSColor.controlAccentColor().colorWithAlphaComponent_(0.16))
+    ui["banner_text"] = label("", 13, 0.4)
+    ui["banner_btn"] = button(t["update_now"], ACT_UPDATE_NOW, large=False)
+
+    # Upload-Bereich
+    _DROPZONE.update(title=t["upload_title"], sub=t["upload_sub"], hover=False)
+    ui["drop"] = C["dropzone"].alloc().initWithFrame_(NSMakeRect(0, 0, W - 2 * M, 132))
+    root.addSubview_(ui["drop"])
+
+    # Statuszeile
+    spin = NSProgressIndicator.alloc().initWithFrame_(NSMakeRect(0, 0, 16, 16))
+    spin.setStyle_(1)          # Spinner
+    spin.setControlSize_(1)    # klein
+    spin.setDisplayedWhenStopped_(False)
+    spin.setUsesThreadedAnimation_(True)
+    root.addSubview_(spin)
+    ui["spinner"] = spin
+    ui["status"] = label(t["dock_tip"], 12, 0.0, NSColor.secondaryLabelColor())
+    ui["status"].setLineBreakMode_(4)
+
+    # Buttons
+    ui["settings"] = button(t["reconfigure"], ACT_SETTINGS)
+    ui["updates"] = button(t["updates_btn"], ACT_UPDATES)
+    sep = NSBox.alloc().initWithFrame_(NSMakeRect(0, 0, 10, 1))
+    sep.setBoxType_(2)  # Trennlinie
+    root.addSubview_(sep)
+    ui["sep"] = sep
+    ui["uninstall"] = button("", ACT_UNINSTALL, large=False)
+    ui["uninstall"].setBordered_(False)
+    ui["uninstall"].setAttributedTitle_(NSAttributedString.alloc().initWithString_attributes_(
+        t["uninstall_link"], {NSForegroundColorAttributeName: NSColor.systemRedColor(),
+                              NSFontAttributeName: NSFont.systemFontOfSize_(13)}))
+    ui["close"] = button(t["close"], ACT_CLOSE)
+    ui["close"].setKeyEquivalent_("\r")
+
+    def layout():
+        y = 122
+        ui["server_card"].setFrame_(NSMakeRect(M, y, W - 2 * M, 58))
+        ui["server_caption"].setFrame_(NSMakeRect(M + 14, y + 9, 200, 14))
+        ui["server_value"].setFrame_(NSMakeRect(M + 14, y + 27, W - 2 * M - 28 - 150, 20))
+        ui["conn"].setFrame_(NSMakeRect(W - M - 14 - 150, y + 28, 150, 18))
+        y += 58 + 14
+
+        show_banner = bool(state.get("update") and state["update"].get("available"))
+        for k in ("banner", "banner_text", "banner_btn"):
+            ui[k].setHidden_(not show_banner)
+        if show_banner:
+            ui["banner_text"].setStringValue_(t["update_banner"].format(new=state["update"]["latest"]))
+            ui["banner"].setFrame_(NSMakeRect(M, y, W - 2 * M, 46))
+            ui["banner_text"].setFrame_(NSMakeRect(M + 14, y + 14, W - 2 * M - 180, 20))
+            ui["banner_btn"].sizeToFit()
+            bw = ui["banner_btn"].frame().size.width
+            ui["banner_btn"].setFrame_(NSMakeRect(W - M - 10 - bw, y + 9, bw, 28))
+            y += 46 + 14
+
+        ui["drop"].setFrame_(NSMakeRect(M, y, W - 2 * M, 132))
+        y += 132 + 10
+        ui["spinner"].setFrame_(NSMakeRect(M + 2, y + 2, 16, 16))
+        ui["status"].setFrame_(NSMakeRect(M, y, W - 2 * M, 20))
+        y += 20 + 16
+
+        half = (W - 2 * M - 12) / 2
+        ui["settings"].setFrame_(NSMakeRect(M, y, half, 32))
+        ui["updates"].setFrame_(NSMakeRect(M + half + 12, y, half, 32))
+        y += 32 + 18
+        ui["sep"].setFrame_(NSMakeRect(M, y, W - 2 * M, 1))
+        y += 1 + 14
+        ui["uninstall"].sizeToFit()
+        uw = ui["uninstall"].frame().size.width
+        ui["uninstall"].setFrame_(NSMakeRect(M - 2, y + 6, uw, 22))
+        ui["close"].setFrame_(NSMakeRect(W - M - 120, y, 120, 32))
+        y += 32 + M
+
+        frame = win.frame()
+        top = frame.origin.y + frame.size.height
+        win.setContentSize_((W, y))
+        root.setFrameSize_((W, y))
+        if state.get("placed"):
+            new = win.frame()
+            win.setFrameOrigin_((new.origin.x, top - new.size.height))
+
+    ui["layout"] = layout
+    layout()
+    if state.get("origin"):
+        win.setFrameTopLeftPoint_(state["origin"])
+    else:
+        win.center()
+    state["placed"] = True
+    return ui
+
+
+def set_status(ui, text, color=None, busy=None):
+    from AppKit import NSColor
+    if busy is not None:
+        if busy:
+            ui["spinner"].startAnimation_(None)
+        else:
+            ui["spinner"].stopAnimation_(None)
+        frame = ui["status"].frame()
+        ui["status"].setFrameOrigin_((24 + (24 if busy else 0), frame.origin.y))
+    ui["status"].setStringValue_(text)
+    ui["status"].setTextColor_(color or NSColor.secondaryLabelColor())
+    ui["win"].displayIfNeeded()
+
+
+def start_background_checks(ui, config, t, state):
+    """Verbindung prüfen und (einmal pro Start) nach Updates suchen – ohne das Fenster aufzuhalten."""
+    from AppKit import NSColor
+
+    def conn_work():
+        status, _ = test_connection(config.get("server", ""), config.get("api_key", ""))
+        text, color = {
+            "ok": (t["conn_ok"], NSColor.systemGreenColor()),
+            "auth_error": (t["conn_auth"], NSColor.systemOrangeColor()),
+        }.get(status, (t["conn_fail"], NSColor.systemRedColor()))
+
+        def apply():
+            ui["conn"].setStringValue_(text)
+            ui["conn"].setTextColor_(color)
+        _on_main(apply)
+
+    threading.Thread(target=conn_work, daemon=True).start()
+
+    if VERSION and not state.get("update_checked"):
+        state["update_checked"] = True
+
+        def update_work():
+            info = updater.check(VERSION, DMG_ASSET, timeout=6)
+            if info.get("ok") and info.get("available"):
+                def apply():
+                    state["update"] = info
+                    ui["layout"]()
+                _on_main(apply)
+
+        threading.Thread(target=update_work, daemon=True).start()
+
+
+def choose_files(t):
+    from AppKit import NSApplication, NSOpenPanel
+    NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+    panel = NSOpenPanel.openPanel()
+    panel.setCanChooseFiles_(True)
+    panel.setCanChooseDirectories_(False)
+    panel.setAllowsMultipleSelection_(True)
+    panel.setPrompt_(t["choose_prompt"])
+    panel.setMessage_(t["choose_message"])
+    if panel.runModal() == 1:
+        return [str(u.path()) for u in panel.URLs()]
+    return []
+
+
+def window_upload(ui, paths, config, t):
+    """Upload aus dem Hauptfenster: Fortschritt in der Statuszeile, Fehler zusätzlich als Dialog."""
+    from AppKit import NSColor
+    n = len(paths)
+    errors = []
+    spinner = start_dock_bounce()
+    try:
+        for i, path in enumerate(paths, 1):
+            name = os.path.basename(path)
+            set_status(ui, t["uploading_n"].format(i=i, n=n, name=name) if n > 1
+                       else t["uploading"].format(name=name), busy=True)
+            ok, err = _in_background(lambda: upload_one(path, config, t))
+            if not ok:
+                errors.append((name, err))
+    finally:
+        stop_dock_bounce(spinner)
+    if not errors:
+        text = t["uploaded_one"].format(name=os.path.basename(paths[0])) if n == 1 else t["uploaded_n"].format(n=n)
+        set_status(ui, text, NSColor.systemGreenColor(), busy=False)
+    else:
+        set_status(ui, t["upload_some_failed"].format(failed=len(errors), n=n), NSColor.systemRedColor(), busy=False)
+        show_dialog("\n\n".join(f"{name}:\n{err}" for name, err in errors), t["title"], ["OK"])
+
+
+def main_window(config):
+    """Hauptfenster anzeigen, bis „Schließen“ gewählt wird."""
+    from AppKit import NSApplication
+    app = NSApplication.sharedApplication()
+    C = _classes()
+    _ensure_edit_menu(app)
+    app.setDelegate_(C["controller"])
+    state = {}
+    ui = None
+
+    while True:
+        t = LANG.get(config.get("language", "en"), LANG["en"])
+        if ui is None:
+            ui = build_main_window(config, t, state)
+            start_background_checks(ui, config, t, state)
+        app.activateIgnoringOtherApps_(True)
+        ui["win"].makeKeyAndOrderFront_(None)
+        code = app.runModalForWindow_(ui["win"])
+
+        if code == ACT_CLOSE:
+            break
+        elif code in (ACT_DROP, ACT_CHOOSE):
+            paths = list(_PENDING_FILES) if code == ACT_DROP else choose_files(t)
+            _PENDING_FILES.clear()
+            if paths:
+                window_upload(ui, paths, config, t)
+        elif code == ACT_SETTINGS:
+            new = edit_settings(config)
+            if new is not config and new:
+                config = new
+                f = ui["win"].frame()
+                state["origin"] = (f.origin.x, f.origin.y + f.size.height)
+                ui["win"].orderOut_(None)
+                ui = None  # mit neuen Werten/Sprache neu aufbauen
+        elif code == ACT_UPDATES:
+            check_for_updates(t, silent=False)
+        elif code == ACT_UPDATE_NOW and state.get("update"):
+            install_update(state["update"], t)
+        elif code == ACT_UNINSTALL:
+            do_uninstall(t)
+
+    if ui is not None:
+        ui["win"].orderOut_(None)
+
+
+def legacy_info_menu(config):
+    """Ersatz ohne AppKit (nur beim Start aus dem Quellcode ohne PyObjC)."""
+    t = LANG.get(config.get("language", "en"), LANG["en"])
+    while True:
+        choice = show_info_dialog(
+            t["info_text"].format(server=config.get("server", "?"), version=VERSION or "–"),
+            t["title"], t["close"], t["reconfigure"], t["uninstall_btn"], t["updates_btn"],
+        )
+        if choice == t["updates_btn"]:
+            check_for_updates(t, silent=False)
+        elif choice == t["reconfigure"]:
+            config = edit_settings(config) or config
+            t = LANG.get(config.get("language", "en"), LANG["en"])
+        elif choice == t["uninstall_btn"]:
+            do_uninstall(t)
+        else:
+            break
+
+
 # ── Hauptprogramm ────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) < 2:
-            # App ohne Datei gestartet → Info-Menü anzeigen
-            config = load_config()
-            lang_code = config.get("language", "en")
-            t = LANG.get(lang_code, LANG["en"])
-
-            # Beim Öffnen der App kurz nach einer neuen Version schauen (ohne Meldung, wenn keine da ist)
-            check_for_updates(t, silent=True)
-
-            choice = show_info_dialog(
-                t["info_text"].format(server=config.get("server", "?"), version=VERSION or "–"),
-                t["title"],
-                t["close"],
-                t["reconfigure"],
-                t["uninstall_btn"],
-                t["updates_btn"],
-            )
-
-            if choice == t["updates_btn"]:
-                check_for_updates(t, silent=False)
-            elif choice == t["reconfigure"]:
-                edit_settings(config)
-            elif choice == t["uninstall_btn"]:
-                do_uninstall(t)
+        files = [p for p in sys.argv[1:] if os.path.isfile(p)]
+        if files:
+            upload_files(files)
         else:
-            upload_file(sys.argv[1])
+            # App ohne Datei gestartet → Hauptfenster
+            config = load_config()
+            try:
+                import AppKit  # noqa: F401
+                has_appkit = True
+            except ImportError:
+                has_appkit = False
+            if has_appkit:
+                main_window(config)
+            else:
+                legacy_info_menu(config)
 
     except SystemExit:
         pass

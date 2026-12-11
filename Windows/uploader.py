@@ -53,14 +53,22 @@ DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
 
-# Farben
-BG = "#f4f6f3"
+# Farben und Schrift
+FONT = "Segoe UI" if IS_WINDOWS else "Helvetica"
+BG = "#f6f7f9"
 CARD = "#ffffff"
+BORDER = "#e3e6eb"
+TEXT = "#1f2328"
+NAVY = "#1f2a5a"
 ACCENT = "#2f6b33"
 ACCENT_LIGHT = "#e3efe2"
 MUTED = "#6b7280"
 DANGER = "#c0392b"
-OK_COLOR = "#2f6b33"
+WARN = "#c27c0e"
+OK_COLOR = "#2f7d32"
+DROP_BG = "#f0f1f6"
+DROP_HOVER = "#e7f1e6"
+DROP_BORDER = "#c5c8d2"
 
 LANG = {
     "de": {
@@ -84,6 +92,17 @@ LANG = {
         "done_ok_n": "{n} Dateien erfolgreich an Paperless übergeben.",
         "done_fail": "Nicht alles hat geklappt:",
         "settings_btn": "Einstellungen ändern",
+        "server_caption": "SERVER",
+        "conn_checking": "● wird geprüft …",
+        "conn_ok": "● verbunden",
+        "conn_auth": "● Schlüssel ungültig",
+        "conn_fail": "● nicht erreichbar",
+        "upload_title": "⊕  Dokumente hochladen",
+        "upload_sub": "oder Dateien hierher ziehen",
+        "uninstall_link": "App deinstallieren …",
+        "uploaded_one": "✓ {name} wurde an Paperless übergeben.",
+        "uploaded_n": "✓ {n} Dateien wurden an Paperless übergeben.",
+        "upload_some_failed": "✗ {failed} von {n} Dateien nicht hochgeladen.",
         "updates_btn": "Nach Updates suchen",
         "uninstall_btn": "App deinstallieren",
         "close": "Schließen",
@@ -156,6 +175,17 @@ LANG = {
         "done_ok_n": "{n} files successfully sent to Paperless.",
         "done_fail": "Not everything worked:",
         "settings_btn": "Change Settings",
+        "server_caption": "SERVER",
+        "conn_checking": "● checking …",
+        "conn_ok": "● connected",
+        "conn_auth": "● key invalid",
+        "conn_fail": "● not reachable",
+        "upload_title": "⊕  Upload documents",
+        "upload_sub": "or drop files here",
+        "uninstall_link": "Uninstall App …",
+        "uploaded_one": "✓ {name} was sent to Paperless.",
+        "uploaded_n": "✓ {n} files were sent to Paperless.",
+        "upload_some_failed": "✗ {failed} of {n} files were not uploaded.",
         "updates_btn": "Check for Updates",
         "uninstall_btn": "Uninstall App",
         "close": "Close",
@@ -591,7 +621,6 @@ class MainWindow:
         self.cfg = cfg
         self.update_info = None
         self.busy = False
-        self.log = []  # (text, ok)
         self.logo = None
         logo_path = os.path.join(RES_DIR, "icon.png")
         if os.path.exists(logo_path):
@@ -611,85 +640,129 @@ class MainWindow:
     def t(self):
         return LANG[self.cfg.get("language", "de")]
 
-    # Aufbau
+    # Aufbau – gleicher Aufbau wie das Mac-Hauptfenster
     def build(self):
         root, t = self.root, self.t
         for w in root.winfo_children():
             w.destroy()
         root.title(t["title"])
-        outer = tk.Frame(root, bg=BG, padx=24, pady=20)
+        root.configure(bg=BG)
+        outer = tk.Frame(root, bg=BG, padx=26, pady=22)
         outer.pack(fill="both", expand=True)
 
+        # Kopf: Icon, Name, Version
         head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
         if self.logo:
-            tk.Label(head, image=self.logo, bg=BG).pack(side="left", padx=(0, 14))
+            tk.Label(head, image=self.logo, bg=BG).pack(side="left", padx=(0, 16))
         titles = tk.Frame(head, bg=BG)
-        titles.pack(side="left", fill="x")
-        tk.Label(titles, text=t["title"], bg=BG, font=("Segoe UI", 13, "bold")).pack(anchor="w")
+        titles.pack(side="left")
+        tk.Label(titles, text="Paperless Uploader", bg=BG, fg=TEXT, font=(FONT, 17, "bold")).pack(anchor="w")
         ver = t["version"].format(v=VERSION) if VERSION else t["version_dev"]
-        tk.Label(titles, text=ver, bg=BG, fg=MUTED).pack(anchor="w")
+        tk.Label(titles, text=f"by Walfrosch92  ·  {ver}", bg=BG, fg=MUTED, font=(FONT, 10)).pack(anchor="w")
 
-        # Update-Hinweis (erscheint nur, wenn es eine neue Version gibt)
-        self.banner = tk.Frame(outer, bg=ACCENT_LIGHT, padx=12, pady=8)
-        self.banner_label = tk.Label(self.banner, text="", bg=ACCENT_LIGHT, fg=ACCENT,
-                                     font=("Segoe UI", 10, "bold"))
+        # Server-Karte mit Verbindungsstatus
+        card = tk.Frame(outer, bg=CARD, padx=14, pady=10, highlightthickness=1, highlightbackground=BORDER)
+        card.pack(fill="x", pady=(18, 14))
+        card.columnconfigure(0, weight=1)
+        tk.Label(card, text=t["server_caption"], bg=CARD, fg=MUTED, font=(FONT, 8, "bold")).grid(
+            row=0, column=0, sticky="w")
+        tk.Label(card, text=self.cfg.get("server", "?"), bg=CARD, fg=TEXT, font=(FONT, 10)).grid(
+            row=1, column=0, sticky="w")
+        self.conn = tk.Label(card, text=t["conn_checking"], bg=CARD, fg=MUTED, font=(FONT, 9))
+        self.conn.grid(row=1, column=1, sticky="e", padx=(12, 0))
+
+        # Update-Hinweis (nur sichtbar, wenn es eine neue Version gibt)
+        self.banner_slot = tk.Frame(outer, bg=BG)
+        self.banner_slot.pack(fill="x")
+        self.banner = tk.Frame(self.banner_slot, bg=ACCENT_LIGHT, padx=14, pady=8)
+        self.banner_label = tk.Label(self.banner, text="", bg=ACCENT_LIGHT, fg=ACCENT, font=(FONT, 10, "bold"))
         self.banner_label.pack(side="left")
         self.banner_btn = ttk.Button(self.banner, text=t["update_now"], command=self.start_update)
         self.banner_btn.pack(side="right")
         if self.update_info and self.update_info.get("available"):
             self._show_banner()
 
-        self.server_label = tk.Label(outer, text=t["server"].format(server=self.cfg.get("server", "?")),
-                                     bg=BG, anchor="w", justify="left", wraplength=420)
-        self.server_label.pack(fill="x", pady=(16, 10))
-
-        # Upload-Bereich
-        self.drop = tk.Frame(outer, bg=CARD, highlightthickness=2, highlightbackground="#c9d3c7",
-                             highlightcolor="#c9d3c7", cursor="hand2", height=150, width=420)
+        # Upload-Bereich (gestrichelter Rahmen wie in Paperless)
+        self.hover = False
+        self.drop = tk.Canvas(outer, width=440, height=130, bg=BG, highlightthickness=0, cursor="hand2")
         self.drop.pack(fill="x")
-        self.drop.pack_propagate(False)
-        dnd = self._dnd_available()
-        self.drop_icon = tk.Label(self.drop, text="⬆", bg=CARD, fg=ACCENT, font=("Segoe UI", 26))
-        self.drop_icon.pack(pady=(22, 2))
-        self.drop_text = tk.Label(self.drop, text=t["drop_hint"] if dnd else t["click_hint"],
-                                  bg=CARD, fg="#374151", justify="center")
-        self.drop_text.pack()
-        self.progress = ttk.Progressbar(self.drop, mode="indeterminate", length=300)
-        for w in (self.drop, self.drop_icon, self.drop_text):
-            w.bind("<Button-1>", lambda _e: self.choose_files())
-        if dnd:
-            self.drop.drop_target_register(DND_FILES)
+        self.drop.bind("<Configure>", lambda _e: self._draw_drop())
+        self.drop.bind("<Button-1>", lambda _e: self.choose_files())
+        self.drop.bind("<Enter>", lambda _e: self._hover(True))
+        self.drop.bind("<Leave>", lambda _e: self._hover(False))
+        if self._dnd_available():
+            # Dateien können auf den Bereich oder irgendwo ins Fenster gezogen werden
+            for target in (self.drop, root):
+                target.drop_target_register(DND_FILES)
+                target.dnd_bind("<<Drop>>", self._on_drop)
             self.drop.dnd_bind("<<DropEnter>>", lambda e: self._hover(True) or e.action)
             self.drop.dnd_bind("<<DropLeave>>", lambda e: self._hover(False) or e.action)
-            self.drop.dnd_bind("<<Drop>>", self._on_drop)
 
-        self.log_frame = tk.Frame(outer, bg=BG)
-        self.log_frame.pack(fill="x", pady=(8, 0))
-        self._render_log()
+        # Statuszeile
+        status_row = tk.Frame(outer, bg=BG)
+        status_row.pack(fill="x", pady=(8, 0))
+        self.progress = ttk.Progressbar(status_row, mode="indeterminate", length=80)
+        self.status = tk.Label(status_row, text=t["taskbar_tip"], bg=BG, fg=MUTED, font=(FONT, 9),
+                               anchor="w", justify="left", wraplength=440)
+        self.status.pack(side="left", fill="x")
 
-        # Buttons wie im Mac-Info-Menü
-        btns = tk.Frame(outer, bg=BG)
-        btns.pack(fill="x", pady=(16, 0))
-        ttk.Button(btns, text=t["settings_btn"], command=self.open_settings).pack(fill="x", pady=3)
-        ttk.Button(btns, text=t["updates_btn"], command=lambda: self.check_updates(silent=False)).pack(fill="x", pady=3)
-        tk.Button(btns, text=t["uninstall_btn"], command=self.uninstall, fg=DANGER, bg="#fbeaea",
-                  activeforeground=DANGER, relief="flat", borderwidth=0, pady=5,
-                  cursor="hand2").pack(fill="x", pady=3)
-        ttk.Button(btns, text=t["close"], command=self.close).pack(fill="x", pady=(3, 0))
+        # Buttons
+        row = tk.Frame(outer, bg=BG)
+        row.pack(fill="x", pady=(16, 0))
+        row.columnconfigure((0, 1), weight=1, uniform="b")
+        ttk.Button(row, text=t["settings_btn"], command=self.open_settings).grid(
+            row=0, column=0, sticky="we", padx=(0, 6), ipady=3)
+        ttk.Button(row, text=t["updates_btn"], command=lambda: self.check_updates(silent=False)).grid(
+            row=0, column=1, sticky="we", padx=(6, 0), ipady=3)
 
-        tk.Label(outer, text=t["taskbar_tip"], bg=BG, fg=MUTED, font=("Segoe UI", 8),
-                 wraplength=420, justify="left").pack(anchor="w", pady=(12, 0))
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(18, 12))
+        foot = tk.Frame(outer, bg=BG)
+        foot.pack(fill="x")
+        link = tk.Label(foot, text=t["uninstall_link"], bg=BG, fg=DANGER, font=(FONT, 10), cursor="hand2")
+        link.pack(side="left")
+        link.bind("<Button-1>", lambda _e: self.uninstall())
+        link.bind("<Enter>", lambda _e: link.configure(font=(FONT, 10, "underline")))
+        link.bind("<Leave>", lambda _e: link.configure(font=(FONT, 10)))
+        close = ttk.Button(foot, text=t["close"], command=self.close, default="active")
+        close.pack(side="right", ipadx=10, ipady=2)
+        root.bind("<Escape>", lambda _e: self.close())
+
+        self._check_connection()
+
+    def _check_connection(self):
+        t, cfg = self.t, dict(self.cfg)
+
+        def done(res):
+            status = res[0] if isinstance(res, tuple) else "connect"
+            text, color = {"ok": (t["conn_ok"], OK_COLOR), "auth": (t["conn_auth"], WARN)}.get(
+                status, (t["conn_fail"], DANGER))
+            self.conn.configure(text=text, fg=color)
+
+        self.bridge.run(lambda: test_connection(cfg.get("server", ""), cfg.get("api_key", "")), done)
 
     def _dnd_available(self):
         return DND_FILES is not None and hasattr(self.root, "drop_target_register")
 
+    def _draw_drop(self):
+        c, t = self.drop, self.t
+        c.delete("all")
+        w, h = c.winfo_width(), int(c["height"])
+        if w < 20:
+            return
+        x1, y1, x2, y2, r = 2, 2, w - 2, h - 2, 14
+        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+               x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+        c.create_polygon(pts, smooth=True, fill=DROP_HOVER if self.hover else DROP_BG,
+                         outline=ACCENT if self.hover else DROP_BORDER, dash=(6, 4), width=2)
+        c.create_text(w / 2, h / 2 - 12, text=t["upload_title"], font=(FONT, 15, "bold"),
+                      fill=ACCENT if self.hover else NAVY)
+        c.create_text(w / 2, h / 2 + 16, text=t["upload_sub"], font=(FONT, 10, "italic"), fill=MUTED)
+
     def _hover(self, on):
-        color = ACCENT if on else "#c9d3c7"
-        self.drop.configure(highlightbackground=color, highlightcolor=color)
-        bg = ACCENT_LIGHT if on else CARD
-        for w in (self.drop, self.drop_icon, self.drop_text):
-            w.configure(bg=bg)
+        if self.hover != on and not self.busy:
+            self.hover = on
+            self._draw_drop()
 
     def _on_drop(self, event):
         self._hover(False)
@@ -704,47 +777,49 @@ class MainWindow:
                                             filetypes=[(self.t["all_files"], "*.*")])
         self.upload(list(paths))
 
+    def _set_status(self, text, color=MUTED, busy=None):
+        if busy is True:
+            self.progress.pack(side="left", padx=(0, 10), before=self.status)
+            self.progress.start(12)
+        elif busy is False:
+            self.progress.stop()
+            self.progress.pack_forget()
+        self.status.configure(text=text, fg=color)
+
     # Upload
     def upload(self, paths):
         if self.busy or not paths:
             return
         self.busy = True
-        self.drop_icon.pack_forget()
-        self.progress.pack(pady=(36, 8))
-        self.progress.start(12)
         t, cfg, n = self.t, dict(self.cfg), len(paths)
+        self.drop.configure(cursor="watch")
 
         def work():
+            errors = []
             for i, p in enumerate(paths, 1):
                 name = os.path.basename(p)
                 msg = t["uploading_n"].format(i=i, n=n, name=name) if n > 1 else t["uploading"].format(name=name)
-                self.bridge.call(self.drop_text.configure, {"text": msg})
+                self.bridge.call(self._set_status, msg, MUTED, True)
                 ok, err = upload_file(p, cfg, t)
-                self.bridge.call(self._add_log, ok, name, err)
+                if not ok:
+                    errors.append((name, err))
+            return errors
 
-        def done(_res):
+        def done(errors):
             self.busy = False
-            self.progress.stop()
-            self.progress.pack_forget()
-            self.drop_text.pack_forget()
-            self.drop_icon.pack(pady=(22, 2))
-            self.drop_text.pack()
-            self.drop_text.configure(text=self.t["drop_hint"] if self._dnd_available() else self.t["click_hint"])
+            self.drop.configure(cursor="hand2")
+            if isinstance(errors, Exception):
+                errors = [(os.path.basename(p), str(errors)) for p in paths]
+            if not errors:
+                text = t["uploaded_one"].format(name=os.path.basename(paths[0])) if n == 1 \
+                    else t["uploaded_n"].format(n=n)
+                self._set_status(text, OK_COLOR, False)
+            else:
+                self._set_status(t["upload_some_failed"].format(failed=len(errors), n=n), DANGER, False)
+                messagebox.showerror(t["title"], "\n\n".join(f"{name}:\n{err}" for name, err in errors),
+                                     parent=self.root)
 
         self.bridge.run(work, done)
-
-    def _add_log(self, ok, name, err):
-        t = self.t
-        self.log.insert(0, (t["up_ok"].format(name=name) if ok else t["up_fail"].format(name=name, error=err), ok))
-        del self.log[5:]
-        self._render_log()
-
-    def _render_log(self):
-        for w in self.log_frame.winfo_children():
-            w.destroy()
-        for text, ok in self.log:
-            tk.Label(self.log_frame, text=text, bg=BG, fg=OK_COLOR if ok else DANGER, anchor="w",
-                     justify="left", wraplength=420).pack(fill="x")
 
     # Einstellungen
     def open_settings(self):
@@ -799,7 +874,7 @@ class MainWindow:
 
     def _show_banner(self):
         self.banner_label.configure(text=self.t["update_banner"].format(new=self.update_info["latest"]))
-        self.banner.pack(fill="x", pady=(14, 0), after=self.banner.master.winfo_children()[0])
+        self.banner.pack(fill="x", pady=(0, 14))
 
     def start_update(self):
         info, t = self.update_info, self.t
