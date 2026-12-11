@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.DS_Store
+bauinfo.py
+
+# macOS-Build
+MacOS/build/
+MacOS/dist/
+MacOS/dmg_staging/
+
+# Windows-Build
+Windows/build/
+Windows/dist/
+Windows/output/
+Windows/PaperlessUploader.spec
