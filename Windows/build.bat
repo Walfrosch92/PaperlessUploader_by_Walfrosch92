@@ -26,7 +26,7 @@ if exist dist rmdir /s /q dist
   --name PaperlessUploader ^
   --icon paperless.ico ^
   --add-data "paperless.ico;." ^
-  --add-data "icon.png;." ^
+  --add-data "icons;icons" ^
   --paths ..\common ^
   --collect-all tkinterdnd2 ^
   --distpath dist --workpath build ^

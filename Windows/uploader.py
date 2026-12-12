@@ -14,6 +14,7 @@ Kontextmenü:   HKCU\\Software\\Classes\\*\\shell\\UploadToPaperless (Text folgt
 """
 import glob
 import json
+import math
 import os
 import queue
 import shutil
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
 import requests
@@ -53,22 +55,29 @@ DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
 
-# Farben und Schrift
+# Schrift und Farben – wie die macOS-App (macOS-Systemfarben, hell und dunkel nach Windows-Einstellung)
 FONT = "Segoe UI" if IS_WINDOWS else "Helvetica"
-BG = "#f6f7f9"
-CARD = "#ffffff"
-BORDER = "#e3e6eb"
-TEXT = "#1f2328"
-NAVY = "#1f2a5a"
-ACCENT = "#2f6b33"
-ACCENT_LIGHT = "#e3efe2"
-MUTED = "#6b7280"
-DANGER = "#c0392b"
-WARN = "#c27c0e"
-OK_COLOR = "#2f7d32"
-DROP_BG = "#f0f1f6"
-DROP_HOVER = "#e7f1e6"
-DROP_BORDER = "#c5c8d2"
+FONT_SEMI = "Segoe UI Semibold" if IS_WINDOWS else "Helvetica"
+
+PALETTES = {
+    "light": {
+        "bg": "#ececec", "card": "#e0e0e0", "drop": "#e1e1e1", "sep": "#d4d4d4",
+        "text": "#232323", "muted": "#767676", "tertiary": "#afafaf",
+        "accent": "#007aff", "accent_hover": "#1a87ff", "accent_down": "#0062cc",
+        "btn": "#ffffff", "btn_border": "#c6c6c6", "btn_hover": "#f7f7f7", "btn_down": "#dedede",
+        "field": "#ffffff", "field_border": "#c6c6c6",
+        "green": "#34c759", "orange": "#ff9500", "red": "#ff3b30",
+    },
+    "dark": {
+        "bg": "#323232", "card": "#3c3c3c", "drop": "#3b3b3b", "sep": "#464646",
+        "text": "#e0e0e0", "muted": "#a3a3a3", "tertiary": "#656565",
+        "accent": "#0a84ff", "accent_hover": "#2a94ff", "accent_down": "#0070e0",
+        "btn": "#5b5b5b", "btn_border": "#5b5b5b", "btn_hover": "#666666", "btn_down": "#717171",
+        "field": "#3a3a3a", "field_border": "#555555",
+        "green": "#30d158", "orange": "#ff9f0a", "red": "#ff453a",
+    },
+}
+SCALE = 1.0  # Windows-Anzeigeskalierung (125 % → 1.25), wird in make_root gesetzt
 
 LANG = {
     "de": {
@@ -397,7 +406,135 @@ class Bridge:
         threading.Thread(target=runner, daemon=True).start()
 
 
+def system_dark():
+    """True, wenn Windows für Apps den dunklen Modus eingestellt hat."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
+
+
+DARK = system_dark()
+P = PALETTES["dark" if DARK else "light"]
+
+
+def px(n):
+    """Pixelmaß der Mac-App an die Windows-Skalierung anpassen."""
+    return int(round(n * SCALE))
+
+
+def font(size, semibold=False, italic=False):
+    """Schrift in Pixelgröße wie unter macOS (13 = normale Textgröße)."""
+    f = (FONT_SEMI if semibold else FONT, -px(size))
+    return f + ("italic",) if italic else f
+
+
+def mix(fg, bg, alpha):
+    """Farbe fg mit Deckkraft alpha über bg (wie colorWithAlphaComponent unter macOS)."""
+    f = [int(fg[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(bg[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(y + (x - y) * alpha) for x, y in zip(f, b))
+
+
+def round_rect(canvas, x1, y1, x2, y2, r, **kw):
+    """Rechteck mit runden Ecken auf einem Canvas zeichnen."""
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    pts = []
+    for cx, cy, start in ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0), (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180)):
+        for step in range(0, 91, 10):
+            a = math.radians(start + step)
+            pts += [cx + r * math.cos(a), cy + r * math.sin(a)]
+    return canvas.create_polygon(pts, **kw)
+
+
+def elide_middle(text, fnt, max_width):
+    """Text in der Mitte kürzen, bis er passt (wie unter macOS)."""
+    f = tkfont.Font(font=fnt)
+    if f.measure(text) <= max_width:
+        return text
+    for n in range(len(text) // 2, 1, -1):
+        cand = text[:n] + "…" + text[-n:]
+        if f.measure(cand) <= max_width:
+            return cand
+    return text[:2] + "…"
+
+
+_LOGO = []
+
+
+def app_logo():
+    """App-Symbol (64 pt) in der passenden Größe für die Anzeigeskalierung."""
+    if not _LOGO:
+        size = next((s for s in (64, 80, 96, 128) if s >= px(64)), 128)
+        try:
+            _LOGO.append(tk.PhotoImage(file=os.path.join(RES_DIR, "icons", f"icon_{size}.png")))
+        except tk.TclError:
+            _LOGO.append(None)
+    return _LOGO[0]
+
+
+def style_titlebar(win):
+    """Titelleiste in der Fensterfarbe, wie die durchgehende Titelleiste der Mac-App.
+    Dunkler Modus ab Windows 10 20H1, eigene Farbe ab Windows 11 – ältere Versionen ignorieren das."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+
+        def colorref(hex_color):
+            r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+            return r | (g << 8) | (b << 16)
+
+        for attr, value in ((20, 1 if DARK else 0),       # DWMWA_USE_IMMERSIVE_DARK_MODE
+                            (35, colorref(P["bg"])),      # DWMWA_CAPTION_COLOR
+                            (36, colorref(P["text"]))):   # DWMWA_TEXT_COLOR
+            v = ctypes.c_int(value)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+    except Exception:
+        pass
+
+
+def setup_styles(root):
+    """ttk-Elemente (Eingabefelder, Auswahl, Häkchen, Fortschritt) in den Mac-Farben."""
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        return
+    field = dict(fieldbackground=P["field"], foreground=P["text"], bordercolor=P["field_border"],
+                 lightcolor=P["field"], darkcolor=P["field"], insertcolor=P["text"],
+                 selectbackground=P["accent"], selectforeground="#ffffff", padding=px(5))
+    style.configure("TEntry", **field)
+    style.map("TEntry", bordercolor=[("focus", P["accent"])], lightcolor=[("focus", P["accent"])])
+    style.configure("TCombobox", **field, background=P["btn"], arrowcolor=P["text"], arrowsize=px(12))
+    style.map("TCombobox",
+              fieldbackground=[("readonly", P["field"])], foreground=[("readonly", P["text"])],
+              selectbackground=[("readonly", P["field"])], selectforeground=[("readonly", P["text"])],
+              background=[("active", P["btn_hover"]), ("pressed", P["btn_down"])],
+              bordercolor=[("focus", P["accent"])])
+    root.option_add("*TCombobox*Listbox.background", P["field"])
+    root.option_add("*TCombobox*Listbox.foreground", P["text"])
+    root.option_add("*TCombobox*Listbox.selectBackground", P["accent"])
+    root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+    root.option_add("*TCombobox*Listbox.font", font(13))
+    style.configure("TCheckbutton", background=P["bg"], foreground=P["text"], font=font(13),
+                    indicatorbackground=P["field"], indicatorforeground="#ffffff",
+                    bordercolor=P["field_border"], focuscolor=P["bg"])
+    style.map("TCheckbutton", background=[("active", P["bg"])],
+              indicatorbackground=[("selected", P["accent"]), ("pressed", P["btn_down"])])
+    style.configure("Horizontal.TProgressbar", background=P["accent"], troughcolor=P["card"],
+                    bordercolor=P["card"], lightcolor=P["accent"], darkcolor=P["accent"], thickness=px(6))
+
+
 def make_root():
+    global SCALE
     if IS_WINDOWS:
         try:
             import ctypes
@@ -413,20 +550,133 @@ def make_root():
             root = None
     if root is None:
         root = tk.Tk()
-    root.configure(bg=BG)
+    if IS_WINDOWS:
+        SCALE = max(1.0, root.winfo_fpixels("1i") / 96)
+    root.configure(bg=P["bg"])
     ico = os.path.join(RES_DIR, "paperless.ico")
     if IS_WINDOWS and os.path.exists(ico):
         try:
             root.iconbitmap(default=ico)
         except tk.TclError:
             pass
-    style = ttk.Style(root)
-    try:
-        style.theme_use("vista" if IS_WINDOWS else "clam")
-    except tk.TclError:
-        pass
-    root.option_add("*Font", ("Segoe UI", 10) if IS_WINDOWS else ("Helvetica", 12))
+    setup_styles(root)
+    root.option_add("*Font", font(13))
     return root
+
+
+# ── Bedienelemente im Mac-Stil ────────────────────────────────────────────────
+
+class RoundButton(tk.Canvas):
+    """Abgerundeter Button wie unter macOS. kind="primary": blauer Standard-Button."""
+
+    def __init__(self, parent, text, command, kind="normal", height=32, width=None, size=13):
+        super().__init__(parent, height=px(height), bg=parent.cget("bg"), highlightthickness=0, bd=0,
+                         cursor="hand2")
+        self.text, self.command, self.kind = text, command, kind
+        self.fnt = font(size)
+        self.enabled = True
+        self._hover = self._down = False
+        natural = tkfont.Font(root=self, font=self.fnt).measure(text) + px(32)
+        self.configure(width=max(px(width), natural) if width else natural)
+        self.bind("<Configure>", self._draw)
+        self.bind("<Enter>", lambda _e: self._set(hover=True))
+        self.bind("<Leave>", lambda _e: self._set(hover=False, down=False))
+        self.bind("<ButtonPress-1>", lambda _e: self._set(down=True))
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def _set(self, hover=None, down=None):
+        if hover is not None:
+            self._hover = hover
+        if down is not None:
+            self._down = down
+        self._draw()
+
+    def _release(self, _e):
+        fire = self._down and self._hover and self.enabled
+        self._set(down=False)
+        if fire:
+            self.command()
+
+    def set_enabled(self, on):
+        self.enabled = on
+        self.configure(cursor="hand2" if on else "")
+        self._draw()
+
+    def _draw(self, _e=None):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 4:
+            return
+        active = self.enabled
+        if self.kind == "primary":
+            fill = P["accent_down"] if active and self._down else \
+                P["accent_hover"] if active and self._hover else P["accent"]
+            if not active:
+                fill = mix(fill, self.cget("bg"), 0.5)
+            line, fg = fill, "#ffffff"
+        else:
+            fill = P["btn_down"] if active and self._down else P["btn_hover"] if active and self._hover else P["btn"]
+            line, fg = P["btn_border"], P["text"] if active else P["muted"]
+        round_rect(self, 1, 1, w - 2, h - 2, px(7), fill=fill, outline=line)
+        self.create_text(w / 2, h / 2, text=self.text, font=self.fnt, fill=fg)
+
+
+class Panel(tk.Frame):
+    """Fläche mit runden Ecken (wie die Karten der Mac-App). Inhalt kommt in .inner.
+    Die runde Fläche ist ein Canvas hinter dem Inhalt (kein eingebettetes Fenster im Canvas:
+    das lässt Tk das Fenster ständig neu zeichnen)."""
+
+    def __init__(self, parent, fill, radius=10, padx=14, pady=9):
+        super().__init__(parent, bg=parent.cget("bg"))
+        self.fill, self.radius = fill, px(radius)
+        self.shape = tk.Canvas(self, bg=parent.cget("bg"), highlightthickness=0, bd=0, width=1, height=1)
+        self.shape.place(x=0, y=0, relwidth=1, relheight=1)
+        self.shape.bind("<Configure>", self._draw)
+        self.inner = tk.Frame(self, bg=fill)
+        self.inner.pack(fill="both", expand=True, padx=px(padx), pady=px(pady))
+        self.tk.call("lower", self.shape._w)
+
+    def _draw(self, _e=None):
+        c = self.shape
+        c.delete("all")
+        round_rect(c, 0, 0, c.winfo_width() - 1, c.winfo_height() - 1, self.radius, fill=self.fill, outline=self.fill)
+
+
+class Spinner(tk.Canvas):
+    """Kleiner Dreh-Kreis wie der Spinner unter macOS."""
+
+    def __init__(self, parent, size=16):
+        super().__init__(parent, width=px(size), height=px(size), bg=parent.cget("bg"), highlightthickness=0, bd=0)
+        self._angle = 90
+        self._job = None
+
+    def start(self):
+        if self._job is None:
+            self._tick()
+
+    def _tick(self):
+        self.delete("all")
+        s, lw = int(self["width"]), max(2, px(2))
+        box = (lw, lw, s - lw, s - lw)
+        self.create_oval(*box, outline=P["sep"], width=lw)
+        self.create_arc(*box, start=self._angle, extent=110, style="arc", outline=P["muted"], width=lw)
+        self._angle = (self._angle - 30) % 360
+        self._job = self.after(60, self._tick)
+
+    def stop(self):
+        if self._job is not None:
+            self.after_cancel(self._job)
+            self._job = None
+        self.delete("all")
+
+
+def link_label(parent, text, command, color=None):
+    """Roter Text-Link (z. B. „App deinstallieren …“), unterstrichen beim Überfahren."""
+    lbl = tk.Label(parent, text=text, bg=parent.cget("bg"), fg=color or P["red"], font=font(13), cursor="hand2")
+    lbl.bind("<Button-1>", lambda _e: command())
+    lbl.bind("<Enter>", lambda _e: lbl.configure(font=font(13) + ("underline",)))
+    lbl.bind("<Leave>", lambda _e: lbl.configure(font=font(13)))
+    return lbl
 
 
 def center(win, parent=None):
@@ -466,12 +716,13 @@ class SettingsDialog(tk.Toplevel):
         self.var_key = tk.StringVar(value=cfg.get("api_key", ""))
         self.var_show = tk.BooleanVar(value=False)
         self.first_run = first_run
-        self.configure(bg=BG, padx=22, pady=18)
+        self.configure(bg=P["bg"], padx=px(22), pady=px(20))
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
         self._build()
         if root.winfo_viewable():
             self.transient(root)
+        style_titlebar(self)
         center(self, root)
         bring_to_front(self)
         try:
@@ -485,52 +736,70 @@ class SettingsDialog(tk.Toplevel):
         return LANG[self.lang]
 
     def _build(self):
+        # Aufbau wie der Einstellungsdialog der Mac-App: Symbol, fetter Titel, Felder, Buttons
         for w in self.winfo_children():
             w.destroy()
-        t = self.t
+        t, bg = self.t, P["bg"]
         self.title(f"{t['title']} – {t['settings_title']}")
-        if self.first_run:
-            tk.Label(self, text=t["welcome"], bg=BG, wraplength=430, justify="left",
-                     font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 12))
+        self.columnconfigure(1, weight=1)
 
-        tk.Label(self, text=t["lang_label"], bg=BG).grid(row=1, column=0, sticky="w", pady=4)
+        head = tk.Frame(self, bg=bg)
+        head.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, px(16)))
+        if app_logo():
+            tk.Label(head, image=app_logo(), bg=bg, bd=0).pack(side="left", anchor="n", padx=(0, px(14)))
+        texts = tk.Frame(head, bg=bg)
+        texts.pack(side="left", fill="x", expand=True)
+        tk.Label(texts, text=t["settings_title"], bg=bg, fg=P["text"], font=font(15, semibold=True)
+                 ).pack(anchor="w", pady=(px(4), 0))
+        if self.first_run:
+            tk.Label(texts, text=t["welcome"], bg=bg, fg=P["text"], font=font(12), wraplength=px(330),
+                     justify="left").pack(anchor="w", pady=(px(4), 0))
+
+        def label(text, row, top):
+            tk.Label(self, text=text, bg=bg, fg=P["text"], font=font(13)).grid(
+                row=row, column=0, sticky="w", padx=(0, px(12)), pady=(px(top), 0))
+
+        def hint(text, row):
+            tk.Label(self, text=text, bg=bg, fg=P["muted"], font=font(11), wraplength=px(330),
+                     justify="left").grid(row=row, column=1, sticky="w", pady=(px(3), 0))
+
+        label(t["lang_label"], 1, 0)
         cb = ttk.Combobox(self, textvariable=self.var_lang, values=[n for _, n in LANG_NAMES],
-                          state="readonly", width=14)
-        cb.grid(row=1, column=1, sticky="w", pady=4)
+                          state="readonly", width=14, font=font(13))
+        cb.grid(row=1, column=1, sticky="w")
         cb.bind("<<ComboboxSelected>>", self._lang_changed)
 
-        tk.Label(self, text=t["server_label"], bg=BG).grid(row=2, column=0, sticky="w", pady=(10, 0))
-        e_server = ttk.Entry(self, textvariable=self.var_server, width=46)
-        e_server.grid(row=2, column=1, sticky="we", pady=(10, 0))
-        tk.Label(self, text=t["server_hint"], bg=BG, fg=MUTED, font=("Segoe UI", 8)).grid(
-            row=3, column=1, sticky="w")
+        label(t["server_label"], 2, 12)
+        e_server = ttk.Entry(self, textvariable=self.var_server, width=44, font=font(13))
+        e_server.grid(row=2, column=1, sticky="we", pady=(px(12), 0))
+        hint(t["server_hint"], 3)
 
-        tk.Label(self, text=t["key_label"], bg=BG).grid(row=4, column=0, sticky="w", pady=(10, 0))
-        key_row = tk.Frame(self, bg=BG)
-        key_row.grid(row=4, column=1, sticky="we", pady=(10, 0))
-        self.e_key = ttk.Entry(key_row, textvariable=self.var_key, width=36,
+        label(t["key_label"], 4, 12)
+        key_row = tk.Frame(self, bg=bg)
+        key_row.grid(row=4, column=1, sticky="we", pady=(px(12), 0))
+        self.e_key = ttk.Entry(key_row, textvariable=self.var_key, width=34, font=font(13),
                                show="" if self.var_show.get() else "•")
         self.e_key.pack(side="left", fill="x", expand=True)
         ttk.Checkbutton(key_row, text=t["show_key"], variable=self.var_show,
                         command=lambda: self.e_key.configure(show="" if self.var_show.get() else "•")
-                        ).pack(side="left", padx=(8, 0))
-        tk.Label(self, text=t["key_hint"], bg=BG, fg=MUTED, font=("Segoe UI", 8),
-                 wraplength=360, justify="left").grid(row=5, column=1, sticky="w")
+                        ).pack(side="left", padx=(px(10), 0))
+        hint(t["key_hint"], 5)
 
-        self.status = tk.Label(self, text="", bg=BG, wraplength=430, justify="left")
-        self.status.grid(row=6, column=0, columnspan=2, sticky="w", pady=(12, 4))
+        self.status = tk.Label(self, text="", bg=bg, fg=P["text"], font=font(12), wraplength=px(430),
+                               justify="left")
+        self.status.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(12), px(4)))
 
-        btns = tk.Frame(self, bg=BG)
-        btns.grid(row=7, column=0, columnspan=2, sticky="we", pady=(8, 0))
-        self.b_test = ttk.Button(btns, text=t["test_btn"], command=self._test)
+        btns = tk.Frame(self, bg=bg)
+        btns.grid(row=7, column=0, columnspan=2, sticky="we", pady=(px(8), 0))
+        self.b_test = RoundButton(btns, t["test_btn"], self._test)
         self.b_test.pack(side="left")
-        self.b_save = ttk.Button(btns, text=t["save"], command=self._save, default="active")
+        self.b_save = RoundButton(btns, t["save"], self._save, kind="primary", width=100)
         self.b_save.pack(side="right")
-        ttk.Button(btns, text=t["cancel"], command=self.destroy).pack(side="right", padx=(0, 8))
+        RoundButton(btns, t["cancel"], self.destroy, width=100).pack(side="right", padx=(0, px(10)))
         if not self.first_run:
-            tk.Button(self, text=t["reset_btn"], command=self._reset, fg=DANGER, bg=BG, activeforeground=DANGER,
-                      relief="flat", borderwidth=0, cursor="hand2").grid(row=8, column=0, columnspan=2,
-                                                                         sticky="w", pady=(14, 0))
+            tk.Frame(self, bg=P["sep"], height=1).grid(row=8, column=0, columnspan=2, sticky="we",
+                                                      pady=(px(16), px(10)))
+            link_label(self, t["reset_btn"], self._reset).grid(row=9, column=0, columnspan=2, sticky="w")
         self.bind("<Return>", lambda _e: self._save())
         self.bind("<Escape>", lambda _e: self.destroy())
         (e_server if not self.var_server.get() else self.e_key).focus_set()
@@ -553,20 +822,19 @@ class SettingsDialog(tk.Toplevel):
     def _validate(self):
         server, key = self._values()
         if not server:
-            self._show(self.t["server_empty"], DANGER)
+            self._show(self.t["server_empty"], P["red"])
             return None
         if not key:
-            self._show(self.t["key_empty"], DANGER)
+            self._show(self.t["key_empty"], P["red"])
             return None
         return server, key
 
-    def _show(self, text, color="black"):
-        self.status.configure(text=text, fg=color)
+    def _show(self, text, color=None):
+        self.status.configure(text=text, fg=color or P["text"])
 
     def _busy(self, busy):
-        state = "disabled" if busy else "normal"
-        self.b_test.configure(state=state)
-        self.b_save.configure(state=state)
+        self.b_test.set_enabled(not busy)
+        self.b_save.set_enabled(not busy)
         self.configure(cursor="watch" if busy else "")
 
     def _run_test(self, then):
@@ -574,7 +842,7 @@ class SettingsDialog(tk.Toplevel):
         if not vals:
             return
         self._busy(True)
-        self._show(self.t["testing"], MUTED)
+        self._show(self.t["testing"], P["muted"])
 
         def done(res):
             self._busy(False)
@@ -582,7 +850,7 @@ class SettingsDialog(tk.Toplevel):
             t = self.t
             msg = {"ok": t["test_ok"], "auth": t["test_auth"], "connect": t["test_connect"]}.get(
                 status, t["test_http"].format(code=info))
-            self._show(msg, OK_COLOR if status == "ok" else DANGER)
+            self._show(msg, P["green"] if status == "ok" else P["red"])
             if then:
                 then(status == "ok", vals)
 
@@ -621,16 +889,10 @@ class MainWindow:
         self.cfg = cfg
         self.update_info = None
         self.busy = False
-        self.logo = None
-        logo_path = os.path.join(RES_DIR, "icon.png")
-        if os.path.exists(logo_path):
-            try:
-                self.logo = tk.PhotoImage(file=logo_path)
-            except tk.TclError:
-                self.logo = None
         root.resizable(False, False)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.build()
+        style_titlebar(root)
         center(root)
         root.deiconify()
         bring_to_front(root)
@@ -640,52 +902,58 @@ class MainWindow:
     def t(self):
         return LANG[self.cfg.get("language", "de")]
 
-    # Aufbau – gleicher Aufbau wie das Mac-Hauptfenster
+    # Aufbau – gleicher Aufbau und gleiche Maße wie das Mac-Hauptfenster (460 pt breit)
     def build(self):
-        root, t = self.root, self.t
+        root, t, bg = self.root, self.t, P["bg"]
         for w in root.winfo_children():
             w.destroy()
         root.title(t["title"])
-        root.configure(bg=BG)
-        outer = tk.Frame(root, bg=BG, padx=26, pady=22)
+        root.configure(bg=bg)
+        width = px(412)
+        outer = tk.Frame(root, bg=bg, padx=px(24), pady=px(20))
         outer.pack(fill="both", expand=True)
 
         # Kopf: Icon, Name, Version
-        head = tk.Frame(outer, bg=BG)
+        head = tk.Frame(outer, bg=bg)
         head.pack(fill="x")
-        if self.logo:
-            tk.Label(head, image=self.logo, bg=BG).pack(side="left", padx=(0, 16))
-        titles = tk.Frame(head, bg=BG)
+        if app_logo():
+            tk.Label(head, image=app_logo(), bg=bg, bd=0).pack(side="left", padx=(0, px(16)))
+        titles = tk.Frame(head, bg=bg)
         titles.pack(side="left")
-        tk.Label(titles, text="Paperless Uploader", bg=BG, fg=TEXT, font=(FONT, 17, "bold")).pack(anchor="w")
+        tk.Label(titles, text="Paperless Uploader", bg=bg, fg=P["text"], font=font(20, semibold=True)
+                 ).pack(anchor="w")
         ver = t["version"].format(v=VERSION) if VERSION else t["version_dev"]
-        tk.Label(titles, text=f"by Walfrosch92  ·  {ver}", bg=BG, fg=MUTED, font=(FONT, 10)).pack(anchor="w")
+        tk.Label(titles, text=f"by Walfrosch92  ·  {ver}", bg=bg, fg=P["muted"], font=font(12)).pack(anchor="w")
 
         # Server-Karte mit Verbindungsstatus
-        card = tk.Frame(outer, bg=CARD, padx=14, pady=10, highlightthickness=1, highlightbackground=BORDER)
-        card.pack(fill="x", pady=(18, 14))
-        card.columnconfigure(0, weight=1)
-        tk.Label(card, text=t["server_caption"], bg=CARD, fg=MUTED, font=(FONT, 8, "bold")).grid(
-            row=0, column=0, sticky="w")
-        tk.Label(card, text=self.cfg.get("server", "?"), bg=CARD, fg=TEXT, font=(FONT, 10)).grid(
-            row=1, column=0, sticky="w")
-        self.conn = tk.Label(card, text=t["conn_checking"], bg=CARD, fg=MUTED, font=(FONT, 9))
-        self.conn.grid(row=1, column=1, sticky="e", padx=(12, 0))
+        card = Panel(outer, P["card"])
+        card.pack(fill="x", pady=(px(20), px(14)))
+        inner = card.inner
+        inner.columnconfigure(0, weight=1)
+        tk.Label(inner, text=t["server_caption"], bg=P["card"], fg=P["muted"], font=font(10, semibold=True)
+                 ).grid(row=0, column=0, sticky="w")
+        server = elide_middle(self.cfg.get("server", "?"), font(13), width - px(28 + 150))
+        tk.Label(inner, text=server, bg=P["card"], fg=P["text"], font=font(13)).grid(
+            row=1, column=0, sticky="w", pady=(px(2), 0))
+        self.conn = tk.Label(inner, text=t["conn_checking"], bg=P["card"], fg=P["muted"], font=font(12))
+        self.conn.grid(row=1, column=1, sticky="e", padx=(px(12), 0), pady=(px(2), 0))
 
         # Update-Hinweis (nur sichtbar, wenn es eine neue Version gibt)
-        self.banner_slot = tk.Frame(outer, bg=BG)
+        self.banner_slot = tk.Frame(outer, bg=bg)
         self.banner_slot.pack(fill="x")
-        self.banner = tk.Frame(self.banner_slot, bg=ACCENT_LIGHT, padx=14, pady=8)
-        self.banner_label = tk.Label(self.banner, text="", bg=ACCENT_LIGHT, fg=ACCENT, font=(FONT, 10, "bold"))
+        banner_bg = mix(P["accent"], bg, 0.16)
+        self.banner = Panel(self.banner_slot, banner_bg, pady=8)
+        self.banner_label = tk.Label(self.banner.inner, text="", bg=banner_bg, fg=P["text"],
+                                     font=font(13, semibold=True))
         self.banner_label.pack(side="left")
-        self.banner_btn = ttk.Button(self.banner, text=t["update_now"], command=self.start_update)
+        self.banner_btn = RoundButton(self.banner.inner, t["update_now"], self.start_update, height=28)
         self.banner_btn.pack(side="right")
         if self.update_info and self.update_info.get("available"):
             self._show_banner()
 
-        # Upload-Bereich (gestrichelter Rahmen wie in Paperless)
+        # Upload-Bereich (gestrichelter Rahmen)
         self.hover = False
-        self.drop = tk.Canvas(outer, width=440, height=130, bg=BG, highlightthickness=0, cursor="hand2")
+        self.drop = tk.Canvas(outer, width=width, height=px(132), bg=bg, highlightthickness=0, cursor="hand2")
         self.drop.pack(fill="x")
         self.drop.bind("<Configure>", lambda _e: self._draw_drop())
         self.drop.bind("<Button-1>", lambda _e: self.choose_files())
@@ -699,34 +967,30 @@ class MainWindow:
             self.drop.dnd_bind("<<DropEnter>>", lambda e: self._hover(True) or e.action)
             self.drop.dnd_bind("<<DropLeave>>", lambda e: self._hover(False) or e.action)
 
-        # Statuszeile
-        status_row = tk.Frame(outer, bg=BG)
-        status_row.pack(fill="x", pady=(8, 0))
-        self.progress = ttk.Progressbar(status_row, mode="indeterminate", length=80)
-        self.status = tk.Label(status_row, text=t["taskbar_tip"], bg=BG, fg=MUTED, font=(FONT, 9),
-                               anchor="w", justify="left", wraplength=440)
+        # Statuszeile mit Spinner
+        status_row = tk.Frame(outer, bg=bg)
+        status_row.pack(fill="x", pady=(px(10), 0))
+        self.spinner = Spinner(status_row)
+        self.status = tk.Label(status_row, text=t["taskbar_tip"], bg=bg, fg=P["muted"], font=font(12),
+                               anchor="w", justify="left", wraplength=width)
         self.status.pack(side="left", fill="x")
 
         # Buttons
-        row = tk.Frame(outer, bg=BG)
-        row.pack(fill="x", pady=(16, 0))
+        row = tk.Frame(outer, bg=bg)
+        row.pack(fill="x", pady=(px(16), 0))
         row.columnconfigure((0, 1), weight=1, uniform="b")
-        ttk.Button(row, text=t["settings_btn"], command=self.open_settings).grid(
-            row=0, column=0, sticky="we", padx=(0, 6), ipady=3)
-        ttk.Button(row, text=t["updates_btn"], command=lambda: self.check_updates(silent=False)).grid(
-            row=0, column=1, sticky="we", padx=(6, 0), ipady=3)
+        RoundButton(row, t["settings_btn"], self.open_settings).grid(
+            row=0, column=0, sticky="we", padx=(0, px(6)))
+        RoundButton(row, t["updates_btn"], lambda: self.check_updates(silent=False)).grid(
+            row=0, column=1, sticky="we", padx=(px(6), 0))
 
-        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(18, 12))
-        foot = tk.Frame(outer, bg=BG)
+        tk.Frame(outer, bg=P["sep"], height=1).pack(fill="x", pady=(px(18), px(14)))
+        foot = tk.Frame(outer, bg=bg)
         foot.pack(fill="x")
-        link = tk.Label(foot, text=t["uninstall_link"], bg=BG, fg=DANGER, font=(FONT, 10), cursor="hand2")
-        link.pack(side="left")
-        link.bind("<Button-1>", lambda _e: self.uninstall())
-        link.bind("<Enter>", lambda _e: link.configure(font=(FONT, 10, "underline")))
-        link.bind("<Leave>", lambda _e: link.configure(font=(FONT, 10)))
-        close = ttk.Button(foot, text=t["close"], command=self.close, default="active")
-        close.pack(side="right", ipadx=10, ipady=2)
+        link_label(foot, t["uninstall_link"], self.uninstall).pack(side="left")
+        RoundButton(foot, t["close"], self.close, kind="primary", width=120).pack(side="right")
         root.bind("<Escape>", lambda _e: self.close())
+        root.bind("<Return>", lambda _e: self.close())
 
         self._check_connection()
 
@@ -735,8 +999,8 @@ class MainWindow:
 
         def done(res):
             status = res[0] if isinstance(res, tuple) else "connect"
-            text, color = {"ok": (t["conn_ok"], OK_COLOR), "auth": (t["conn_auth"], WARN)}.get(
-                status, (t["conn_fail"], DANGER))
+            text, color = {"ok": (t["conn_ok"], P["green"]), "auth": (t["conn_auth"], P["orange"])}.get(
+                status, (t["conn_fail"], P["red"]))
             self.conn.configure(text=text, fg=color)
 
         self.bridge.run(lambda: test_connection(cfg.get("server", ""), cfg.get("api_key", "")), done)
@@ -745,19 +1009,18 @@ class MainWindow:
         return DND_FILES is not None and hasattr(self.root, "drop_target_register")
 
     def _draw_drop(self):
-        c, t = self.drop, self.t
+        c, t, bg, accent = self.drop, self.t, P["bg"], P["accent"]
         c.delete("all")
         w, h = c.winfo_width(), int(c["height"])
         if w < 20:
             return
-        x1, y1, x2, y2, r = 2, 2, w - 2, h - 2, 14
-        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
-               x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
-        c.create_polygon(pts, smooth=True, fill=DROP_HOVER if self.hover else DROP_BG,
-                         outline=ACCENT if self.hover else DROP_BORDER, dash=(6, 4), width=2)
-        c.create_text(w / 2, h / 2 - 12, text=t["upload_title"], font=(FONT, 15, "bold"),
-                      fill=ACCENT if self.hover else NAVY)
-        c.create_text(w / 2, h / 2 + 16, text=t["upload_sub"], font=(FONT, 10, "italic"), fill=MUTED)
+        lw = max(1, round(1.5 * SCALE))
+        round_rect(c, lw, lw, w - 1 - lw, h - 1 - lw, px(12),
+                   fill=mix(accent, bg, 0.14) if self.hover else P["drop"],
+                   outline=accent if self.hover else P["tertiary"], dash=(6, 4), width=lw)
+        c.create_text(w / 2, h / 2 - px(11), text=t["upload_title"], font=font(18, semibold=True),
+                      fill=accent if self.hover else P["text"])
+        c.create_text(w / 2, h / 2 + px(14), text=t["upload_sub"], font=font(13, italic=True), fill=P["muted"])
 
     def _hover(self, on):
         if self.hover != on and not self.busy:
@@ -777,14 +1040,14 @@ class MainWindow:
                                             filetypes=[(self.t["all_files"], "*.*")])
         self.upload(list(paths))
 
-    def _set_status(self, text, color=MUTED, busy=None):
+    def _set_status(self, text, color=None, busy=None):
         if busy is True:
-            self.progress.pack(side="left", padx=(0, 10), before=self.status)
-            self.progress.start(12)
+            self.spinner.pack(side="left", padx=(0, px(8)), before=self.status)
+            self.spinner.start()
         elif busy is False:
-            self.progress.stop()
-            self.progress.pack_forget()
-        self.status.configure(text=text, fg=color)
+            self.spinner.stop()
+            self.spinner.pack_forget()
+        self.status.configure(text=text, fg=color or P["muted"])
 
     # Upload
     def upload(self, paths):
@@ -799,7 +1062,7 @@ class MainWindow:
             for i, p in enumerate(paths, 1):
                 name = os.path.basename(p)
                 msg = t["uploading_n"].format(i=i, n=n, name=name) if n > 1 else t["uploading"].format(name=name)
-                self.bridge.call(self._set_status, msg, MUTED, True)
+                self.bridge.call(self._set_status, msg, None, True)
                 ok, err = upload_file(p, cfg, t)
                 if not ok:
                     errors.append((name, err))
@@ -813,9 +1076,9 @@ class MainWindow:
             if not errors:
                 text = t["uploaded_one"].format(name=os.path.basename(paths[0])) if n == 1 \
                     else t["uploaded_n"].format(n=n)
-                self._set_status(text, OK_COLOR, False)
+                self._set_status(text, P["green"], False)
             else:
-                self._set_status(t["upload_some_failed"].format(failed=len(errors), n=n), DANGER, False)
+                self._set_status(t["upload_some_failed"].format(failed=len(errors), n=n), P["red"], False)
                 messagebox.showerror(t["title"], "\n\n".join(f"{name}:\n{err}" for name, err in errors),
                                      parent=self.root)
 
@@ -874,7 +1137,7 @@ class MainWindow:
 
     def _show_banner(self):
         self.banner_label.configure(text=self.t["update_banner"].format(new=self.update_info["latest"]))
-        self.banner.pack(fill="x", pady=(0, 14))
+        self.banner.pack(fill="x", pady=(0, px(14)))
 
     def start_update(self):
         info, t = self.update_info, self.t
@@ -887,7 +1150,7 @@ class MainWindow:
                                    parent=self.root):
             return
         self.busy = True
-        self.banner_btn.configure(state="disabled")
+        self.banner_btn.set_enabled(False)
 
         def progress(done_bytes, total):
             p = f"{done_bytes * 100 // total} %" if total else f"{done_bytes // 1048576} MB"
@@ -896,7 +1159,7 @@ class MainWindow:
         def done(res):
             if isinstance(res, Exception):
                 self.busy = False
-                self.banner_btn.configure(state="normal")
+                self.banner_btn.set_enabled(True)
                 self._show_banner()
                 messagebox.showerror(t["updates_btn"], t["update_failed"].format(e=res), parent=self.root)
                 return
@@ -939,15 +1202,25 @@ class UploadWindow:
         t = self.t
         root.title(t["title"])
         root.resizable(False, False)
-        frame = tk.Frame(root, bg=BG, padx=24, pady=20)
-        frame.pack(fill="both", expand=True)
-        self.label = tk.Label(frame, text="", bg=BG, wraplength=380, justify="left", width=48, anchor="w")
-        self.label.pack(fill="x")
-        self.bar = ttk.Progressbar(frame, mode="indeterminate", length=380)
-        self.bar.pack(fill="x", pady=(12, 0))
-        self.results = tk.Frame(frame, bg=BG)
+        bg = P["bg"]
+        root.configure(bg=bg)
+        # Aufbau wie ein Mac-Hinweisfenster: Symbol links, Text und Fortschritt rechts
+        outer = tk.Frame(root, bg=bg, padx=px(22), pady=px(20))
+        outer.pack(fill="both", expand=True)
+        if app_logo():
+            tk.Label(outer, image=app_logo(), bg=bg, bd=0).pack(side="left", anchor="n", padx=(0, px(16)))
+        frame = tk.Frame(outer, bg=bg)
+        frame.pack(side="left", fill="both", expand=True)
+        tk.Frame(frame, bg=bg, width=px(320), height=0).pack()  # Mindestbreite, auch ohne Fortschrittsbalken
+        self.label = tk.Label(frame, text="", bg=bg, fg=P["text"], font=font(13), wraplength=px(320),
+                              justify="left", anchor="w")
+        self.label.pack(fill="x", pady=(px(4), 0))
+        self.bar = ttk.Progressbar(frame, mode="indeterminate", length=px(320))
+        self.bar.pack(fill="x", pady=(px(12), 0))
+        self.results = tk.Frame(frame, bg=bg)
         self.results.pack(fill="x")
-        self.btn = ttk.Button(frame, text=t["ok"], command=root.destroy)
+        self.btn = RoundButton(frame, t["ok"], root.destroy, kind="primary", width=90)
+        style_titlebar(root)
         center(root)
         root.deiconify()
         bring_to_front(root)
@@ -982,16 +1255,15 @@ class UploadWindow:
         failed = [r for r in res if not r[0]]
         if not failed:
             self.label.configure(text=t["done_ok"] if len(res) == 1 else t["done_ok_n"].format(n=len(res)),
-                                 fg=OK_COLOR, font=("Segoe UI", 10, "bold"))
+                                 fg=P["green"], font=font(13, semibold=True))
             self.root.after(2500, self.root.destroy)
         else:
-            self.label.configure(text=t["done_fail"], fg=DANGER, font=("Segoe UI", 10, "bold"))
+            self.label.configure(text=t["done_fail"], fg=P["red"], font=font(13, semibold=True))
         for ok, name, err in res:
             tk.Label(self.results, text=t["up_ok"].format(name=name) if ok else t["up_fail"].format(name=name, error=err),
-                     bg=BG, fg=OK_COLOR if ok else DANGER, anchor="w", justify="left",
-                     wraplength=380).pack(fill="x", pady=(6, 0))
-        self.btn.pack(anchor="e", pady=(14, 0))
-        self.btn.focus_set()
+                     bg=P["bg"], fg=P["green"] if ok else P["red"], font=font(12), anchor="w", justify="left",
+                     wraplength=px(320)).pack(fill="x", pady=(px(6), 0))
+        self.btn.pack(anchor="e", pady=(px(16), 0))
         self.root.bind("<Return>", lambda _e: self.root.destroy())
         self.root.bind("<Escape>", lambda _e: self.root.destroy())
 

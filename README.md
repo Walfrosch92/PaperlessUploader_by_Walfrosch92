@@ -39,6 +39,7 @@ Ab Version 1.2.0 sucht die App selbst nach Updates und installiert sie auf Wunsc
     **App zurücksetzen** löscht nach Rückfrage alle Einstellungen und startet die Einrichtung neu
   - **Nach Updates suchen**, **App deinstallieren**, **Schließen**
 - 🧭 Einrichtung beim ersten Start direkt in der App
+- 🎨 Gleiches Aussehen wie die Mac-App, hell oder dunkel passend zur Windows-Einstellung
 - 🔄 Updates aus der App heraus – still im Hintergrund, danach startet die App neu
 - 👤 Installation pro Benutzer, keine Administratorrechte nötig
 - 💾 Konfiguration unter `%APPDATA%\PaperlessUploader\config.json`
@@ -89,6 +90,7 @@ Da die App nicht von Apple notarisiert ist, blockiert macOS den ersten Start. Da
     **Reset App** deletes all settings after confirmation and restarts the setup
   - **Check for Updates**, **Uninstall App**, **Close**
 - 🧭 Setup on first launch, right inside the app
+- 🎨 Same look as the Mac app, light or dark to match your Windows setting
 - 🔄 Updates from within the app – silent, the app restarts afterwards
 - 👤 Per-user installation, no administrator rights required
 - 💾 Configuration in `%APPDATA%\PaperlessUploader\config.json`
