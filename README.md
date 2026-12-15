@@ -5,6 +5,12 @@
 
 ---
 
+🖥 **Mehr als nur hochladen? / More than uploading?**  
+**🇩🇪 [Paperless Desk](https://github.com/Walfrosch92/Paperless-Desk) ist der vollständige Desktop-Client für Paperless-ngx (Windows und macOS): Dokumente suchen, ansehen und bearbeiten, Posteingang abarbeiten, scannen, KI-Chat, Verwaltung und Administration – und natürlich hochladen. Die Einstellungen des PaperlessUploader werden übernommen.**  
+**🇬🇧 [Paperless Desk](https://github.com/Walfrosch92/Paperless-Desk) is the full desktop client for Paperless-ngx (Windows and macOS): search, view and edit documents, work through your inbox, scan, AI chat, management and administration – and of course upload. PaperlessUploader settings are picked up.**
+
+---
+
 ☕ **Unterstützung willkommen / Support appreciated**  
 **Wenn dir dieses Tool Zeit spart oder du es nützlich findest, freue ich mich über eine kleine Unterstützung.**  
 **If this tool saves you time or you find it helpful, I’d appreciate a small contribution on [Buy Me a Coffee](https://buymeacoffee.com/walfrosch92).**
